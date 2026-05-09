@@ -1,0 +1,30 @@
+
+[
+    {
+        "type": "STDIO",
+        "name": "fileserver",
+        "command": "python",
+        "args": ["E:\\AI\\LUCA\\file_server.py"]
+    },
+
+    {
+        "type": "HTTP",
+        "name": "Rcmd_server",
+        "command": "python",
+        "serverpath": "E:\\AI\\LUCA\\Rcmd_server.py",
+        "args": "http://127.0.0.1:25822/mcp"
+    },
+    {
+        "type": "STDIO",
+        "name": "noteserver",
+        "command": "python",
+        "args": ["E:\\AI\\LUCA\\note_server.py"]
+    },
+    {
+        "type": "STDIO",
+        "name": "SearXNG Search Server",
+        "command": "python",
+        "args": ["E:\\AI\\LUCA\\search_server.py"]
+    }
+
+]

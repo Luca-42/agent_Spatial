@@ -1,0 +1,25 @@
+# Large data files
+*.RData
+*.tsv
+test/adult-2/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+venv/
+.venv/
+env/
+
+# Logs
+*.log
+*.pkl
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

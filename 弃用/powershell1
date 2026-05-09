@@ -1,0 +1,53 @@
+#写两个模式,根据config注入决定模式选择
+import subprocess
+import json
+import sys
+from mcp.server.fastmcp import FastMCP
+from pathlib import Path
+
+mcp = FastMCP("powershellserver")
+
+# 从json文件读取模式选择
+with open('user_config.json', 'r') as f:   #
+    config = json.load(f)
+mode=config["powershell"]["mode"]
+
+#安全模式
+def safe():  #直接用现成的
+    print("构建mcp安全模式")
+
+#自由模式（危险度高）
+def free():
+    print("构建mcp自由模式")
+    @mcp.tool()
+    def execute_powershell(command_script):
+        """
+        执行PowerShell命令或脚本。
+        :param command_script: 要执行的PowerShell命令字符串。
+        :return: 命令执行结果（成功时为标准输出，失败时为错误信息）。
+        """
+        try:
+            # 使用powershell.exe执行命令，捕获输出和错误
+            result = subprocess.run(
+                ['powershell.exe', '-Command', command_script],
+                capture_output=True,
+                text=True,
+                check=True,  # 如果命令返回非零退出码，抛出异常
+                timeout = 30  # 设置超时时间，防止长时间挂起
+            )
+            return result.stdout.strip()
+        except subprocess.CalledProcessError as e:
+            # 命令执行失败，返回标准错误
+            return f"PowerShell执行错误: {e.stderr}"
+
+def main():
+    if mode=="safe":
+        print("安全模式")
+        safe()
+    else:
+        print("自由模式")
+        free()
+
+if __name__ == "__main__":   #只有作为主文件时才成立，所以后面的内容在被调用时候不会运行
+    main()
+    mcp.run(transport='stdio')

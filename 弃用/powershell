@@ -1,0 +1,360 @@
+#ai当成拦截网络攻击的脚本了
+from mcp.server.fastmcp import FastMCP
+import subprocess
+import re
+from typing import Dict, Optional, Callable, Any
+import json
+
+mcp = FastMCP("Secure_PowerShell_Server")
+
+class PowerShellSecurity:
+    """PowerShell安全控制器"""
+
+    def __init__(self):
+        # 危险命令/模式黑名单（可扩展）
+        self.dangerous_patterns = [
+            # 1. 格式化/清除数据命令
+            (r'Format-Object\s+-Property', '格式化对象属性'),
+            (r'Clear-Content\s+.*-Force', '强制清除内容'),
+            (r'Clear-EventLog', '清除事件日志'),
+
+            # 2. 删除/移除命令
+            (r'Remove-Item\s+.*-Recurse.*-Force', '强制递归删除'),
+            (r'Remove-Item\s+[A-Z]:\\', '删除根目录文件'),
+            (r'del\s+.*/s.*/q', '静默递归删除'),
+            (r'rm\s+-rf', 'Linux风格强制递归删除'),
+
+            # 3. 系统关键操作
+            (r'Stop-Computer', '关闭计算机'),
+            (r'Restart-Computer', '重启计算机'),
+            (r'Disable-ComputerRestore', '禁用系统还原'),
+            (r'Format-Volume', '格式化卷'),
+
+            # 4. 进程/服务危险操作
+            (r'Stop-Process\s+-Name\s+(explorer|wininit|csrss|lsass|services)', '停止关键系统进程'),
+            (r'Stop-Service\s+-Name\s+(WinRM|EventLog|PlugPlay)', '停止关键服务'),
+
+            # 5. 注册表危险操作
+            (r'Remove-ItemProperty\s+-Path\s+HKLM:', '删除HKLM注册表项'),
+            (r'Set-ItemProperty\s+-Path\s+HKLM:.*-Name\s+EnableLUA\s+-Value\s+0', '禁用UAC'),
+
+            # 6. 网络危险操作
+            (r'Disable-NetAdapter', '禁用网络适配器'),
+            (r'Set-DnsClientServerAddress\s+.*-ServerAddresses', '修改DNS设置'),
+
+            # 7. 用户/账户操作
+            (r'Remove-LocalUser\s+-Name\s+(Administrator|Guest)', '删除系统用户'),
+            (r'Disable-LocalUser\s+-Name\s+Administrator', '禁用管理员'),
+
+            # 8. 执行外部程序
+            (r'Start-Process\s+.*(cmd\.exe|powershell\.exe).*-ArgumentList', '嵌套执行shell'),
+            (r'Invoke-Expression\s+.*\$', '执行变量表达式'),
+
+            # 9. 编码/混淆的命令
+            (r'-[Ee]ncodedCommand', 'Base64编码命令'),
+            (r'FromBase64String', 'Base64解码'),
+        ]
+
+        # 白名单安全命令注册表（版本化）
+        self.safe_commands_registry = {
+            'get_system_info_v1': {
+                'description': '获取系统基本信息',
+                'command': 'Get-ComputerInfo | Select-Object -Property WindowsProductName, WindowsVersion, OsHardwareAbstractionLayer, OsArchitecture',
+                'version': '1.0',
+                'function': self._execute_system_info
+            },
+            'get_disk_space_v1': {
+                'description': '获取磁盘空间信息',
+                'command': 'Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free, @{Name="UsedGB";Expression={[math]::Round($_.Used/1GB,2)}}, @{Name="FreeGB";Expression={[math]::Round($_.Free/1GB,2)}}',
+                'version': '1.0',
+                'function': self._execute_disk_space
+            },
+            'get_running_services_v1': {
+                'description': '获取运行中的服务',
+                'command': 'Get-Service | Where-Object {$_.Status -eq "Running"} | Select-Object -First 20 DisplayName, Status, StartType',
+                'version': '1.0',
+                'function': self._execute_running_services
+            },
+            'get_process_list_v1': {
+                'description': '获取进程列表',
+                'command': 'Get-Process | Select-Object -First 20 ProcessName, Id, CPU, WorkingSet',
+                'version': '1.0',
+                'function': self._execute_process_list
+            },
+            'get_network_info_v1': {
+                'description': '获取网络信息',
+                'command': 'Get-NetIPConfiguration | Select-Object InterfaceAlias, IPv4Address, IPv6Address, DNSServer',
+                'version': '1.0',
+                'function': self._execute_network_info
+            }
+        }
+
+        # 命令混淆检测模式
+        self.obfuscation_patterns = [
+            (r'`.\w', '反引号转义字符'),  # 如 `n, `t, `$ 等
+            (r'\$\([^)]+\)', '子表达式'),  # $(...)
+            (r'\[char\](?:0x)?\d+', '字符编码'),  # [char]97 或 [char]0x61
+            (r'iex\b', 'Invoke-Expression别名'),  # iex
+            (r'&?\s*\$\w+\s*\{', '脚本块调用'),  # & $var { ... }
+        ]
+
+    def _decode_obfuscated_command(self, command: str) -> str:
+        """尝试解码混淆的命令"""
+        # 检测Base64编码
+        if re.search(r'FromBase64String', command, re.IGNORECASE):
+            try:
+                # 提取Base64部分
+                base64_match = re.search(r"FromBase64String\('([^']+)'\)", command, re.IGNORECASE)
+                if base64_match:
+                    import base64
+                    decoded = base64.b64decode(base64_match.group(1)).decode('utf-8')
+                    return f"[Base64解码]: {decoded}"
+            except:
+                pass
+
+        # 检测十六进制编码
+        hex_pattern = r'\\x[0-9a-fA-F]{2}'
+        if re.search(hex_pattern, command):
+            try:
+                decoded = bytes.fromhex(command.replace(r'\x', '')).decode('utf-8')
+                return f"[Hex解码]: {decoded}"
+            except:
+                pass
+
+        return command
+
+    def check_dangerous_command(self, command_script: str) -> tuple[bool, str]:
+        """检查命令是否危险"""
+
+        # 1. 解码可能混淆的命令
+        decoded_info = self._decode_obfuscated_command(command_script)
+        check_command = command_script.lower()
+
+        # 2. 检查危险模式
+        for pattern, description in self.dangerous_patterns:
+            if re.search(pattern, check_command, re.IGNORECASE):
+                return False, f"检测到危险操作: {description}"
+
+        # 3. 检查命令混淆
+        for pattern, description in self.obfuscation_patterns:
+            if re.search(pattern, command_script):
+                return False, f"检测到可疑的命令混淆: {description}"
+
+        # 4. 检查危险关键词（二次验证）
+        danger_keywords = [
+            'format', 'remove', 'delete', 'kill', 'stop-computer',
+            'restart-computer', 'disable', 'clear-eventlog',
+            'invoke-expression', 'iex', 'encodedcommand'
+        ]
+
+        for keyword in danger_keywords:
+            if re.search(rf'\b{keyword}\b', check_command, re.IGNORECASE):
+                # 检查是否在白名单中有例外
+                safe_contexts = ['get-', 'select-', 'where-', 'format-table', 'format-list']
+                if not any(context in check_command for context in safe_contexts):
+                    return False, f"检测到危险关键词: {keyword}"
+
+        # 5. 检查执行策略绕过
+        if re.search(r'bypass\s+-executionpolicy', check_command, re.IGNORECASE):
+            return False, "检测到执行策略绕过尝试"
+
+        return True, "命令安全检查通过"
+
+    def _execute_system_info(self, **kwargs) -> str:
+        """执行获取系统信息命令"""
+        return self._execute_safe_command(
+            self.safe_commands_registry['get_system_info_v1']['command']
+        )
+
+    def _execute_disk_space(self, **kwargs) -> str:
+        """执行获取磁盘空间命令"""
+        return self._execute_safe_command(
+            self.safe_commands_registry['get_disk_space_v1']['command']
+        )
+
+    def _execute_running_services(self, **kwargs) -> str:
+        """执行获取运行中服务命令"""
+        return self._execute_safe_command(
+            self.safe_commands_registry['get_running_services_v1']['command']
+        )
+
+    def _execute_process_list(self, **kwargs) -> str:
+        """执行获取进程列表命令"""
+        return self._execute_safe_command(
+            self.safe_commands_registry['get_process_list_v1']['command']
+        )
+
+    def _execute_network_info(self, **kwargs) -> str:
+        """执行获取网络信息命令"""
+        return self._execute_safe_command(
+            self.safe_commands_registry['get_network_info_v1']['command']
+        )
+
+    def _execute_safe_command(self, command: str) -> str:
+        """执行安全的预定义命令"""
+        try:
+            result = subprocess.run(
+                ['powershell.exe', '-Command', command],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+                shell=True
+            )
+            return result.stdout.strip()
+        except subprocess.CalledProcessError as e:
+            return f"安全命令执行错误: {e.stderr}"
+        except subprocess.TimeoutExpired:
+            return "错误: 命令执行超时"
+        except Exception as e:
+            return f"执行错误: {str(e)}"
+
+# 初始化安全控制器
+security_controller = PowerShellSecurity()
+
+@mcp.tool()
+def execute_powershell(command_script: str) -> str:
+    """
+    执行PowerShell命令或脚本（带安全检查）。
+
+    Args:
+        command_script (str): 要执行的PowerShell命令字符串。
+
+    Returns:
+        str: 命令执行结果或错误信息。
+    """
+    try:
+        # 1. 安全检查
+        is_safe, reason = security_controller.check_dangerous_command(command_script)
+        if not is_safe:
+            return f"安全拦截: {reason}\n命令: {command_script[:100]}..."
+
+        # 2. 执行命令
+        result = subprocess.run(
+            ['powershell.exe', '-Command', command_script],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+            shell=True
+        )
+
+        # 3. 检查输出是否包含敏感信息
+        output = result.stdout.strip()
+
+        # 限制输出长度，防止大量数据返回
+        max_output_length = 5000
+        if len(output) > max_output_length:
+            output = output[:max_output_length] + f"\n... (输出已截断，共{len(result.stdout)}字符)"
+
+        return output
+
+    except subprocess.CalledProcessError as e:
+        # 限制错误信息长度，避免泄露路径等信息
+        error_msg = e.stderr[:500] if e.stderr else "未知错误"
+        return f"PowerShell执行错误: {error_msg}"
+    except subprocess.TimeoutExpired:
+        return "错误: 命令执行超时（30秒）"
+    except Exception as e:
+        return f"系统错误: {str(e)[:200]}"
+
+@mcp.tool()
+def execute_safe_powershell(command_name: str, version: str = "1.0") -> str:
+    """
+    执行预定义的安全PowerShell命令（绝对安全模式）。
+
+    Args:
+        command_name (str): 安全命令名称，如 'get_system_info_v1'
+        version (str): 命令版本，默认为 '1.0'
+
+    Returns:
+        str: 命令执行结果
+    """
+    try:
+        # 查找命令
+        command_key = f"{command_name}_v{version.split('.')[0]}"
+
+        if command_key not in security_controller.safe_commands_registry:
+            # 返回可用命令列表
+            available_commands = "\n".join([
+                f"- {key}: {info['description']} (版本: {info['version']})"
+                for key, info in security_controller.safe_commands_registry.items()
+            ])
+            return f"未找到命令 '{command_name}' 版本 '{version}'。\n可用命令:\n{available_commands}"
+
+        command_info = security_controller.safe_commands_registry[command_key]
+
+        # 验证版本
+        if command_info['version'] != version:
+            return f"版本不匹配。命令 '{command_name}' 当前版本为 {command_info['version']}，请求版本为 {version}"
+
+        # 执行安全命令
+        return command_info['function']()
+
+    except Exception as e:
+        return f"安全命令执行错误: {str(e)}"
+
+@mcp.tool()
+def list_safe_commands() -> str:
+    """
+    列出所有可用的安全命令。
+
+    Returns:
+        str: 安全命令列表
+    """
+    commands_info = []
+    for key, info in security_controller.safe_commands_registry.items():
+        commands_info.append(
+            f"• {key}:\n"
+            f"  描述: {info['description']}\n"
+            f"  版本: {info['version']}\n"
+            f"  命令: {info['command'][:80]}..."
+        )
+
+    return "可用的安全命令:\n\n" + "\n\n".join(commands_info)
+
+@mcp.tool()
+def register_safe_command(
+    name: str,
+    description: str,
+    command_template: str,
+    version: str = "1.0"
+) -> str:
+    """
+    注册新的安全命令（需要管理员权限验证）。
+
+    Args:
+        name (str): 命令名称
+        description (str): 命令描述
+        command_template (str): 命令模板
+        version (str): 命令版本
+
+    Returns:
+        str: 注册结果
+    """
+    # 这里可以添加管理员验证逻辑
+    # 例如检查API密钥或用户权限
+
+    # 对新命令进行安全检查
+    is_safe, reason = security_controller.check_dangerous_command(command_template)
+    if not is_safe:
+        return f"无法注册不安全命令: {reason}"
+
+    command_key = f"{name}_v{version.split('.')[0]}"
+
+    # 创建执行函数
+    def command_executor(**kwargs):
+        return security_controller._execute_safe_command(command_template)
+
+    # 注册命令
+    security_controller.safe_commands_registry[command_key] = {
+        'description': description,
+        'command': command_template,
+        'version': version,
+        'function': command_executor
+    }
+
+    return f"安全命令 '{name}' 版本 {version} 注册成功。"
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

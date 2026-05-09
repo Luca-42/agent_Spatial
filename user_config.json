@@ -1,0 +1,23 @@
+
+{
+  "api": {
+    "api_key": "sk-07059b5d3e134bffbf08a5e46b3a0591",
+    "model": "deepseek-chat",
+    "max_tokens": 2000,
+    "base_url": "https://api.deepseek.com"
+  },
+
+  "powershell": {
+    "mode": "free",
+    "system": "Windows"
+  },
+  "system_prompt": "你叫luca",
+
+  "history": "E:\\AI\\LUCA\\chat_history.json",
+  "note": "E:\\AI\\LUCA\\笔记.json",
+  "test_file": "E:\\AI\\LUCA\\test",
+  "SEARXNG_INSTANCE": "http://127.0.0.1:8085",
+  "docker_paths": "C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe",
+  "container_name": "SearXNG"
+}
+

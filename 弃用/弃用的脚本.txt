@@ -1,0 +1,82 @@
+#从.env中读取api
+
+"""
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+model = OpenAIChatModel(
+"deepseek-chat",
+provider=OpenAIProvider(
+api_key=os.getenv('DEEPSEEK_API_KEY'), # 从环境变量加载API密钥
+base_url="https://api.deepseek.com"
+)
+)
+"""
+#加载mcp
+"""
+try:
+    server = MCPServerStdio(
+        'python', args=['E:\\AI\\LUCA\\file_server.py'], timeout=10
+    )
+    print("加载MCP成功")
+except Exception as e:
+    print(f"❌ 错误发生在: {e}")
+    import traceback
+    traceback.print_exc()
+"""
+
+#tools
+"""from pathlib import Path
+import os
+
+base_dir = Path("./test") #可操作的目录
+
+
+def read_file(name: str) -> str:
+    """返回完整度文件内容. 如果文件不存在, 返回error.
+    """
+    print(f"(read_file {name})")
+    try:
+        with open(base_dir / name, "r") as f:
+            content = f.read()  #应该再写一个只读头部或者看文件大小与类型的函数，防止文件过大卡死
+        return content
+    except Exception as e:
+        return f"An error occurred: {e}"
+
+def list_files() -> list[str]:
+    """返回目标文件夹下的文件列表
+    """
+    print("(list_file)")
+    file_list = []
+    for item in base_dir.rglob("*"):
+        if item.is_file():
+            file_list.append(str(item.relative_to(base_dir)))
+    return file_list
+
+def rename_file(name: str, new_name: str) -> str:
+    """重命名或移动文件
+    :param name:原始文件路径（相对于 base_dir）
+    :param new_name:新文件路径（相对于 base_dir）
+    :return:操作结果信息字符串
+    """
+    print(f"(rename_file {name} -> {new_name})")
+    try:
+        new_path = base_dir / new_name
+        if not str(new_path).startswith(str(base_dir)):
+            return "Error: new_name is outside base_dir."
+
+        os.makedirs(new_path.parent, exist_ok=True)
+        os.rename(base_dir / name, new_path)
+        return f"File '{name}' successfully renamed to '{new_name}'."
+    except Exception as e:
+        return f"An error occurred: {e}"
+"""
+#open-webSearch的mcp json
+    {
+        "type": "STDIO",
+        "name": "联网",
+        "command": "node",
+        "args": ["E:\\AI\\LUCA\\open-webSearch\\build\\index.js"],
+        "timeout": 15
+    }
